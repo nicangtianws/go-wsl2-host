@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -33,35 +34,36 @@ func Run(elog debug.Log) error {
 	// Then get all wsl info. and run them with config.
 	infos, err := wslapi.GetAllInfo()
 	if err != nil {
-		elog.Error(1, fmt.Sprintf("failed to get infos: %v", err))
+		// The service loop logs errors returned from Run, so do not log here as
+		// well: logging in both places writes every failure to the event log
+		// twice.
 		return fmt.Errorf("failed to get infos: %w", err)
 	}
 
-	err = updateHostIP(elog, infos)
-	if err != nil {
-		elog.Error(1, fmt.Sprintf("failed to update host IP info: %s", err))
+	// Collect update failures and return them to the caller. The service loop
+	// logs returned errors only when the run transitions between succeeding and
+	// failing, so a persistent failure does not flood the event log.
+	var errs []error
+	if err := updateHostIP(elog, infos); err != nil {
+		errs = append(errs, fmt.Errorf("failed to update host IP info: %w", err))
 	}
 
 	for _, i := range infos {
-		if i.Running {
-			err = updateDistroIP(elog, infos, i.Name)
-			if err != nil {
-				elog.Error(1, fmt.Sprintf("failed to update distro[%s] IP info: %s", i.Name, err))
-			}
+		if !i.Running {
+			continue
+		}
+		if err := updateDistroIP(elog, infos, i.Name); err != nil {
+			errs = append(errs, fmt.Errorf("failed to update distro[%s] IP info: %w", i.Name, err))
 		}
 	}
 
-	if err != nil {
-		return err
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func updateHostIP(elog debug.Log, distros []*wslapi.DistroInfo) error {
 	// update the ip to the wsl
 	hapi, err := hostsapi.CreateAPI("wsl2-host") // filtere only managed host entries
 	if err != nil {
-		elog.Error(1, fmt.Sprintf("failed to create hosts api: %v", err))
 		return fmt.Errorf("failed to create hosts api: %w", err)
 	}
 
@@ -170,7 +172,6 @@ func updateHostIP(elog debug.Log, distros []*wslapi.DistroInfo) error {
 	if updated {
 		err = hapi.Write()
 		if err != nil {
-			elog.Error(1, fmt.Sprintf("failed to write hosts file: %v", err))
 			return fmt.Errorf("failed to write hosts file: %w", err)
 		}
 
@@ -182,7 +183,7 @@ func updateHostIP(elog debug.Log, distros []*wslapi.DistroInfo) error {
 	return nil
 }
 
-/// Write all other distro and host into the hosts file for each distro.
+// / Write all other distro and host into the hosts file for each distro.
 func updateDistroIP(elog debug.Log, distros []*wslapi.DistroInfo, distro string) error {
 	host_ip, err := hostsapi.GetHostIP()
 	if err != nil {

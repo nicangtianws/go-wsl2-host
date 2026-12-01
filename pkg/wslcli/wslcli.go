@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-
-	"os/exec"
 	"strconv"
 	"strings"
 
@@ -14,10 +12,35 @@ import (
 	"golang.org/x/text/transform"
 )
 
+// CommandError reports a wsl.exe invocation that started but exited with a
+// non-zero status. Stderr holds whatever wsl.exe wrote to standard error, which
+// is usually far more useful than the bare exit code.
+type CommandError struct {
+	ExitCode int
+	Stderr   string
+}
+
+func (e *CommandError) Error() string {
+	msg := strings.TrimSpace(e.Stderr)
+	if msg != "" {
+		return fmt.Sprintf("wsl.exe failed with exit code 0x%08x: %s", uint32(e.ExitCode), msg)
+	}
+	return fmt.Sprintf("wsl.exe failed with exit code 0x%08x", uint32(e.ExitCode))
+}
+
+// ExitCode returns the wsl.exe exit code carried by err, if err was produced by
+// a wsl.exe process that ran to completion.
+func ExitCode(err error) (int, bool) {
+	var cerr *CommandError
+	if errors.As(err, &cerr) {
+		return cerr.ExitCode, true
+	}
+	return 0, false
+}
+
 // RunningDistros returns list of distros names running
 func RunningDistros() ([]string, error) {
-	cmd := exec.Command("wsl.exe", "-l", "-q", "--running")
-	out, err := cmd.Output()
+	out, err := runWSL("-l", "-q", "--running")
 	if err != nil {
 		return nil, err
 	}
@@ -30,8 +53,7 @@ func RunningDistros() ([]string, error) {
 
 // ListAll returns output for "wsl.exe -l -v"
 func ListAll() (string, error) {
-	cmd := exec.Command("wsl.exe", "-l", "-v")
-	out, err := cmd.Output()
+	out, err := runWSL("-l", "-v")
 	if err != nil {
 		return "", fmt.Errorf("wsl -l -v failed: %w", err)
 	}
@@ -43,8 +65,7 @@ func ListAll() (string, error) {
 }
 
 func Shutdown() error {
-	cmd := exec.Command("wsl.exe", "--shutdown")
-	_, err := cmd.Output()
+	_, err := runWSL("--shutdown")
 	if err != nil {
 		return fmt.Errorf("wsl --shutdown failed: %w", err)
 	}
@@ -69,8 +90,7 @@ type routeInfo struct {
 }
 
 func getRouteInfo(name string) (*routeInfo, error) {
-	cmd := exec.Command("wsl.exe", "-d", name, "--", "cat", "/proc/net/route")
-	out, err := cmd.Output()
+	out, err := runWSL("-d", name, "--", "cat", "/proc/net/route")
 	if err != nil {
 		return nil, err
 	}
@@ -151,8 +171,7 @@ func GetIP(name string) (string, error) {
 		return "", err
 	}
 
-	cmd := exec.Command("wsl.exe", "-d", name, "--", "cat", "/proc/net/fib_trie")
-	out, err := cmd.Output()
+	out, err := runWSL("-d", name, "--", "cat", "/proc/net/fib_trie")
 	if err != nil {
 		return "", err
 	}
@@ -183,13 +202,11 @@ func GetIP(name string) (string, error) {
 // the given WSL distro
 func RunCommand(distro string, command string, args ...string) (string, error) {
 	cmdstr := fmt.Sprintf("%s %s", command, strings.Join(args, " "))
-	cmd := exec.Command("wsl.exe", "-d", distro, "--", "bash", "-c", cmdstr)
-	out, err := cmd.Output()
+	out, err := runWSL("-d", distro, "--", "bash", "-c", cmdstr)
 	if err != nil {
 		return "", err
 	}
-	sout := string(out)
-	return sout, nil
+	return string(out), nil
 }
 
 func decodeOutput(raw []byte) (string, error) {
@@ -210,8 +227,7 @@ func UpdateHostIP(distro string, host string, ip string) error {
 	}
 
 	if len(old_ip) > 0 {
-		cmd := exec.Command("wsl.exe", "-d", distro, "--", "sed", "-i", fmt.Sprintf("s/%s %s$/%s %s/g", old_ip, host, ip, host), "/etc/hosts")
-		_, err := cmd.Output()
+		_, err := runWSL("-d", distro, "--", "sed", "-i", fmt.Sprintf("s/%s %s$/%s %s/g", old_ip, host, ip, host), "/etc/hosts")
 		if err != nil {
 			return err
 		}
@@ -223,32 +239,19 @@ func UpdateHostIP(distro string, host string, ip string) error {
 
 // / Use the sed "a\" command to append new line.
 func AddHostIP(distro string, host string, ip string) error {
-	cmd := exec.Command("wsl.exe", "-d", distro, "-u", "root", "--", "sed", "-i", fmt.Sprintf("$ a\\%s %s", ip, host), "/etc/hosts")
-	out, err := cmd.Output()
-	println(string(out))
-	if err != nil {
-		if exitError, ok := err.(*exec.ExitError); ok {
-			return fmt.Errorf("%s", string(exitError.Stderr))
-		}
-		return err
-	}
-	return nil
+	_, err := runWSL("-d", distro, "-u", "root", "--", "sed", "-i", fmt.Sprintf("$ a\\%s %s", ip, host), "/etc/hosts")
+	return err
 }
 
 // / Use the sed "d" command to delete line
 func DeleteHost(distro string, host string) error {
-	cmd := exec.Command("wsl.exe", "-d", distro, "--", "sed", "-i", fmt.Sprintf("/%s$/d", host), "/etc/hosts")
-	_, err := cmd.Output()
-	if err != nil {
-		return err
-	}
-	return nil
+	_, err := runWSL("-d", distro, "--", "sed", "-i", fmt.Sprintf("/%s$/d", host), "/etc/hosts")
+	return err
 }
 
 // / Find target hostname from hosts file
 func GetHostIPFromHosts(distro string, host string) (string, error) {
-	cmd := exec.Command("wsl.exe", "-d", distro, "--", "cat", "/etc/hosts")
-	out, err := cmd.Output()
+	out, err := runWSL("-d", distro, "--", "cat", "/etc/hosts")
 	if err != nil {
 		return "", err
 	}

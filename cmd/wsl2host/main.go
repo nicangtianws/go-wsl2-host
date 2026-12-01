@@ -26,11 +26,11 @@ func usage(errmsg string) {
 func main() {
 	const svcName = "wsl2host"
 
-	isIntSess, err := svc.IsWindowsService()
+	isWindowsService, err := svc.IsWindowsService()
 	if err != nil {
-		log.Fatalf("failed to determine if we are running in an interactive session: %v", err)
+		log.Fatalf("failed to determine if we are running as a Windows service: %v", err)
 	}
-	if !isIntSess {
+	if isWindowsService {
 		internal.RunService(svcName, false)
 		return
 	}

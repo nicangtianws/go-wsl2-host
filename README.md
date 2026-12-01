@@ -4,11 +4,9 @@
 
 > As of v0.2.0, I've dropped support for `windows.local`, if this was important let me know and I can add it back in.
 
-> Unable to enter your username? Having trouble starting the service? See [issue #10](https://github.com/shayne/go-wsl2-host/issues/10#issuecomment-562631992)
-
 A workaround for accessing the WSL2 VM from the Windows host.
 
-This program installs as a service and runs under the local user account. It automatically updates your Windows hosts file with the WSL2 VM's IP address.
+This program installs as a service and runs as `LocalSystem`, impersonating the interactive user when it needs to query WSL. It automatically updates your Windows hosts file with the WSL2 VM's IP address.
 
 The program uses the name of your distro, modified to be a hostname. For example "Ubuntu-18.04" becomes `ubuntu1804.wsl`. If you have more than one running distro, it will be added as well. When the distro stops it is removed from the host file.
 
@@ -20,13 +18,9 @@ Open an **elevated/administrator** command prompt:
 
 ```
 > .\wsl2host.exe install
-Windows Username: <username-you-use-to-login-to-windows>
-Windows Password: <password-for-this-user>
 ```
 
-The program will install a service and start it up. 
-
-The user account informed must have the right to `logon on as a service`. To do so, run `secpol.msc` command and navigate to `Security Settings - Local policies - User rights assignment > Log on as a service`, and add your username.
+The program installs the service to run as `LocalSystem` and starts it. WSL distributions are registered per interactive user, so the service impersonates the user logged into the active console session when it runs `wsl.exe`. That user must therefore be logged in for the hosts file to be updated; if no user is logged in the service simply retries later.
 
 Launch `wsl` then from a `cmd` prompt, run `ping ubuntu1804.wsl`. You can check the Windows hosts file to see what was written. The service will automatically update the IP if the WSL2 VM is stopped and started again.
 
