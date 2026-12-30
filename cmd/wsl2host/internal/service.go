@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/shayne/go-wsl2-host/cmd/wsl2host/pkg/service"
+	"github.com/shayne/go-wsl2-host/pkg/wslcli"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/debug"
 	"golang.org/x/sys/windows/svc/eventlog"
@@ -25,15 +26,40 @@ type windowserver struct{}
 func (m *windowserver) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (ssec bool, errno uint32) {
 	const cmdsAccepted = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPauseAndContinue
 	changes <- svc.Status{State: svc.StartPending}
-	tick := time.Tick(5 * time.Second)
 	changes <- svc.Status{State: svc.Running, Accepts: cmdsAccepted}
+
+	// On consecutive failures the retry interval backs off so a persistent
+	// problem (for example WSL returning 0xffffffff) does not flood the event
+	// log with an entry every few seconds. Errors are only written when a run
+	// transitions between succeeding and failing.
+	retryIntervals := []time.Duration{5 * time.Second, 30 * time.Second, 2 * time.Minute, 5 * time.Minute}
+	failCount := 0
+	failing := false
+
+	timer := time.NewTimer(retryIntervals[0])
+	defer timer.Stop()
+
 loop:
 	for {
 		select {
-		case <-tick:
+		case <-timer.C:
 			err := service.Run(elog)
 			if err != nil {
-				elog.Error(1, fmt.Sprintf("%v", err))
+				if !failing {
+					elog.Error(1, describeRunError(err))
+				}
+				failing = true
+				if failCount < len(retryIntervals) {
+					failCount++
+				}
+				timer.Reset(retryIntervals[failCount-1])
+			} else {
+				if failing {
+					elog.Info(1, "wsl2host recovered, resumed normal operation")
+				}
+				failing = false
+				failCount = 0
+				timer.Reset(retryIntervals[0])
 			}
 		case c := <-r:
 			switch c.Cmd {
@@ -59,6 +85,18 @@ loop:
 	}
 	changes <- svc.Status{State: svc.StopPending}
 	return
+}
+
+// describeRunError adds an actionable hint when WSL reports the well known
+// 0xffffffff exit code, which for this service means no WSL distribution was
+// reachable for the account wsl.exe ran as.
+func describeRunError(err error) string {
+	msg := err.Error()
+	if code, ok := wslcli.ExitCode(err); ok && uint32(code) == 0xffffffff {
+		msg += " (exit code 0xffffffff: WSL has no accessible distribution for the service account. " +
+			"Ensure WSL is installed and that a user is logged in; wsl2host must run as LocalSystem to impersonate that user.)"
+	}
+	return msg
 }
 
 // RunService runs the service logic
